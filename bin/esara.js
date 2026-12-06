@@ -62,6 +62,73 @@ function findAndroidAppDir() {
   return candidates.find(p => fs.existsSync(p)) || null;
 }
 
+function findAndroidDir() {
+  const cwd = process.cwd();
+  const candidates = [
+    path.join(cwd, 'android'),
+    path.join(cwd, '..', 'android'),
+  ];
+  return candidates.find(p => fs.existsSync(p)) || null;
+}
+
+// ═══════ google-services.json হ্যান্ডলার ═══════
+async function downloadGoogleServices(project, projectRoot) {
+  const spinner = ora('Downloading google-services.json...').start();
+  try {
+    const { data: sessionData } = await supabase.auth.getSession();
+    const token = sessionData.session.access_token;
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/getGoogleServices`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${token}`,
+      },
+      body: JSON.stringify({ appId: project.app_id }),
+    });
+    const data = await res.json();
+    if (data.error) throw new Error(data.error);
+
+    const androidApp = findAndroidAppDir();
+    const rootPath = path.join(projectRoot.dir, 'google-services.json');
+
+    if (androidApp) {
+      // ✅ PRIMARY: android/app/ আছে
+      const gsPath = path.join(androidApp, 'google-services.json');
+      await fs.writeJson(gsPath, data.googleServicesJson, { spaces: 2 });
+      spinner.succeed(chalk.green('google-services.json → ' + path.relative(process.cwd(), gsPath)));
+
+      // পুরোনো root কপি থাকলে মুছে দাও
+      if (fs.existsSync(rootPath)) {
+        await fs.remove(rootPath);
+      }
+    } else {
+      // ⚠️ FALLBACK: android/app/ নেই → প্রজেক্ট রুটে সেভ করো
+      await fs.writeJson(rootPath, data.googleServicesJson, { spaces: 2 });
+      spinner.warn(chalk.yellow('android/app/ not found — saved to project root'));
+      console.log(chalk.cyan('\n📋 google-services.json → project root'));
+      console.log(chalk.white('\nComplete these steps:'));
+      console.log(chalk.gray('  1. npx cap add android'));
+      console.log(chalk.gray('  2. npx esara-cli init   ← auto-moves the file to android/app/'));
+      console.log(chalk.gray('  3. npx cap sync android\n'));
+    }
+  } catch (err) {
+    spinner.warn(chalk.yellow('google-services.json failed: ' + err.message));
+  }
+}
+
+// ═══════ auto-move helper ═══════
+async function autoMoveGoogleServices(projectRoot) {
+  const rootPath = path.join(projectRoot.dir, 'google-services.json');
+  const androidApp = findAndroidAppDir();
+  if (!androidApp || !fs.existsSync(rootPath)) return;
+
+  const targetPath = path.join(androidApp, 'google-services.json');
+  if (!fs.existsSync(targetPath)) {
+    await fs.move(rootPath, targetPath, { overwrite: false });
+    console.log(chalk.green('✓ Moved google-services.json → android/app/'));
+  }
+}
+
 // ═══════ কমান্ড: login ═══════
 async function loginCommand() {
   console.log(chalk.cyan.bold('\n🥂 Esara — Login\n'));
@@ -125,7 +192,7 @@ async function initCommand() {
     name: 'selectedAppId',
     message: 'Select a project:',
     choices: projects.map(p => ({
-      name: `${p.app_id}  ${p.google_services_json ? chalk.green('✓ ready') : chalk.yellow('⚠ pending google-services.json')}`,
+      name: `${p.app_id}  ${p.google_services_json ? chalk.green('✓ ready') : chalk.yellow('⚠ no google-services.json')}`,
       value: p.app_id,
     })),
   }]);
@@ -141,6 +208,9 @@ async function initCommand() {
     console.log(chalk.white(`  <script src="${SDK_URL}?app=${project.app_id}&key=${project.public_key}"></script>\n`));
     process.exit(1);
   }
+
+  // 🔄 আগের রানে root-এ সেভ হওয়া google-services.json অটো সরাও
+  await autoMoveGoogleServices(projectRoot);
 
   // push.js ডাউনলোড
   const dlSpinner = ora('Downloading push.js...').start();
@@ -173,40 +243,37 @@ async function initCommand() {
     htmlSpinner.fail(chalk.red('index.html patch failed: ' + err.message));
   }
 
-  // google-services.json ডাউনলোড
+  // google-services.json
   if (project.google_services_json) {
-    const gsSpinner = ora('Downloading google-services.json...').start();
-    try {
-      const { data: sessionData } = await supabase.auth.getSession();
-      const token = sessionData.session.access_token;
-      const res = await fetch(`${SUPABASE_URL}/functions/v1/getGoogleServices`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`,
-        },
-        body: JSON.stringify({ appId: project.app_id }),
-      });
-      const data = await res.json();
-      if (data.error) throw new Error(data.error);
-
-      const androidApp = findAndroidAppDir();
-      if (androidApp) {
-        const gsPath = path.join(androidApp, 'google-services.json');
-        await fs.writeJson(gsPath, data.googleServicesJson, { spaces: 2 });
-        gsSpinner.succeed(chalk.green('google-services.json → ' + path.relative(process.cwd(), gsPath)));
-      } else {
-        gsSpinner.warn(chalk.yellow('android/app/ not found — skipping google-services.json'));
-      }
-    } catch (err) {
-      gsSpinner.warn(chalk.yellow('google-services.json failed: ' + err.message));
-    }
+    await downloadGoogleServices(project, projectRoot);
   } else {
     console.log(chalk.yellow('\n⚠️  No google-services.json uploaded on dashboard.'));
-    console.log(chalk.gray('Upload it at https://esara.vercel.app\n'));
+    console.log(chalk.gray('Upload it at https://esara.vercel.app to enable Android push.\n'));
   }
 
-  // capacitor.config চেক
+  // @capacitor/push-notifications চেক
+  const pkgPath = path.join(projectRoot.dir, 'package.json');
+  if (fs.existsSync(pkgPath)) {
+    const pkg = await fs.readJson(pkgPath);
+    const hasPlugin = pkg.dependencies && pkg.dependencies['@capacitor/push-notifications'];
+    if (!hasPlugin) {
+      console.log(chalk.yellow('\n⚠️  @capacitor/push-notifications not installed.'));
+      console.log(chalk.gray('Run: npm install @capacitor/push-notifications\n'));
+    } else {
+      console.log(chalk.gray('✓ @capacitor/push-notifications installed'));
+    }
+  }
+
+  // Android ফোল্ডার চেক
+  const androidDir = findAndroidDir();
+  if (!androidDir) {
+    console.log(chalk.yellow('\n⚠️  Android platform not added yet.'));
+    console.log(chalk.gray('Run: npx cap add android\n'));
+  } else {
+    console.log(chalk.gray('✓ Android platform detected'));
+  }
+
+  // capacitor.config.json চেক
   const capPath = path.join(projectRoot.dir, 'capacitor.config.json');
   if (fs.existsSync(capPath)) {
     console.log(chalk.gray('✓ capacitor.config.json detected'));
@@ -242,7 +309,7 @@ async function logoutCommand() {
 program
   .name('esara-cli')
   .description('Esara CLI — push notifications, made simple')
-  .version('1.0.0');
+  .version('1.0.1');
 
 program.command('init').description('Set up Esara in your project').action(initCommand);
 program.command('login').description('Log in to your account').action(loginCommand);
