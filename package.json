@@ -1,0 +1,24 @@
+{
+  "name": "esara-cli",
+  "version": "1.0.0",
+  "description": "Esara CLI — zero-config push notifications for Capacitor apps",
+  "bin": {
+    "esara": "./bin/esara.js"
+  },
+  "main": "./bin/esara.js",
+  "keywords": ["push", "notifications", "capacitor", "firebase", "fcm", "esara"],
+  "author": "Your Name",
+  "license": "MIT",
+  "type": "commonjs",
+  "dependencies": {
+    "@supabase/supabase-js": "^2.38.0",
+    "chalk": "^4.1.2",
+    "commander": "^11.1.0",
+    "fs-extra": "^11.1.1",
+    "inquirer": "^8.2.6",
+    "ora": "^5.4.1"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
