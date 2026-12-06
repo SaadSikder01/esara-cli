@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "Esara CLI — zero-config push notifications for Capacitor apps",
   "bin": {
-    "esara": "./bin/esara.js"
+    "esara": "bin/esara.js"
   },
   "main": "./bin/esara.js",
   "keywords": ["push", "notifications", "capacitor", "firebase", "fcm", "esara"],
